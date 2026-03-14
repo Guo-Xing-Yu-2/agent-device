@@ -1,0 +1,521 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseArgs, toDaemonFlags, usage, usageForCommand } from '../args.ts';
+import { AppError } from '../errors.ts';
+import { getCliCommandNames, getSchemaCapabilityKeys } from '../command-schema.ts';
+import { listCapabilityCommands } from '../../core/capabilities.ts';
+
+test('parseArgs recognizes --relaunch', () => {
+  const parsed = parseArgs(['open', 'settings', '--relaunch']);
+  assert.equal(parsed.command, 'open');
+  assert.deepEqual(parsed.positionals, ['settings']);
+  assert.equal(parsed.flags.relaunch, true);
+});
+
+test('parseArgs recognizes --target selector', () => {
+  const parsed = parseArgs(['open', 'Settings', '--platform', 'ios', '--target', 'tv'], { strictFlags: true });
+  assert.equal(parsed.command, 'open');
+  assert.equal(parsed.flags.platform, 'ios');
+  assert.equal(parsed.flags.target, 'tv');
+});
+
+test('parseArgs recognizes boot --headless flag', () => {
+  const parsed = parseArgs(['boot', '--platform', 'android', '--device', 'Pixel_9_Pro_XL', '--headless'], { strictFlags: true });
+  assert.equal(parsed.command, 'boot');
+  assert.equal(parsed.flags.platform, 'android');
+  assert.equal(parsed.flags.device, 'Pixel_9_Pro_XL');
+  assert.equal(parsed.flags.headless, true);
+});
+
+test('parseArgs recognizes --platform apple alias', () => {
+  const parsed = parseArgs(['open', 'Settings', '--platform', 'apple', '--target', 'tv'], { strictFlags: true });
+  assert.equal(parsed.command, 'open');
+  assert.equal(parsed.flags.platform, 'apple');
+  assert.equal(parsed.flags.target, 'tv');
+});
+
+test('parseArgs recognizes device isolation flags', () => {
+  const parsed = parseArgs([
+    'devices',
+    '--platform',
+    'ios',
+    '--ios-simulator-device-set',
+    '/tmp/tenant-a/simulators',
+    '--android-device-allowlist',
+    'emulator-5554,device-1234',
+  ], { strictFlags: true });
+  assert.equal(parsed.command, 'devices');
+  assert.equal(parsed.flags.platform, 'ios');
+  assert.equal(parsed.flags.iosSimulatorDeviceSet, '/tmp/tenant-a/simulators');
+  assert.equal(parsed.flags.androidDeviceAllowlist, 'emulator-5554,device-1234');
+});
+
+test('parseArgs recognizes logs clear --restart', () => {
+  const parsed = parseArgs(['logs', 'clear', '--restart'], { strictFlags: true });
+  assert.equal(parsed.command, 'logs');
+  assert.deepEqual(parsed.positionals, ['clear']);
+  assert.equal(parsed.flags.restart, true);
+});
+
+test('parseArgs recognizes network dump arguments', () => {
+  const parsed = parseArgs(['network', 'dump', '20', 'headers'], { strictFlags: true });
+  assert.equal(parsed.command, 'network');
+  assert.deepEqual(parsed.positionals, ['dump', '20', 'headers']);
+});
+
+test('parseArgs accepts push with payload file', () => {
+  const parsed = parseArgs(['push', 'com.example.app', './payload.json'], { strictFlags: true });
+  assert.equal(parsed.command, 'push');
+  assert.deepEqual(parsed.positionals, ['com.example.app', './payload.json']);
+});
+
+test('parseArgs accepts install command args', () => {
+  const parsed = parseArgs(['install', 'com.example.app', './build/app.apk'], { strictFlags: true });
+  assert.equal(parsed.command, 'install');
+  assert.deepEqual(parsed.positionals, ['com.example.app', './build/app.apk']);
+});
+
+test('parseArgs accepts clipboard subcommands', () => {
+  const read = parseArgs(['clipboard', 'read'], { strictFlags: true });
+  assert.equal(read.command, 'clipboard');
+  assert.deepEqual(read.positionals, ['read']);
+
+  const write = parseArgs(['clipboard', 'write', 'otp', '123456'], { strictFlags: true });
+  assert.equal(write.command, 'clipboard');
+  assert.deepEqual(write.positionals, ['write', 'otp', '123456']);
+});
+
+test('parseArgs accepts keyboard subcommands', () => {
+  const status = parseArgs(['keyboard', 'status'], { strictFlags: true });
+  assert.equal(status.command, 'keyboard');
+  assert.deepEqual(status.positionals, ['status']);
+
+  const dismiss = parseArgs(['keyboard', 'dismiss'], { strictFlags: true });
+  assert.equal(dismiss.command, 'keyboard');
+  assert.deepEqual(dismiss.positionals, ['dismiss']);
+});
+
+test('parseArgs recognizes --debug alias for verbose mode', () => {
+  const parsed = parseArgs(['open', 'settings', '--debug']);
+  assert.equal(parsed.command, 'open');
+  assert.deepEqual(parsed.positionals, ['settings']);
+  assert.equal(parsed.flags.verbose, true);
+});
+
+test('parseArgs recognizes daemon transport/state/tenant isolation flags', () => {
+  const parsed = parseArgs([
+    'open',
+    'settings',
+    '--state-dir',
+    './tmp/ad-state',
+    '--daemon-base-url',
+    'https://remote-mac.example.test:7777/agent-device',
+    '--daemon-auth-token',
+    'remote-secret',
+    '--daemon-transport',
+    'http',
+    '--daemon-server-mode',
+    'dual',
+    '--tenant',
+    'team_alpha',
+    '--session-isolation',
+    'tenant',
+    '--run-id',
+    'run_42',
+    '--lease-id',
+    'abcd1234ef567890',
+  ], { strictFlags: true });
+  assert.equal(parsed.flags.stateDir, './tmp/ad-state');
+  assert.equal(parsed.flags.daemonBaseUrl, 'https://remote-mac.example.test:7777/agent-device');
+  assert.equal(parsed.flags.daemonAuthToken, 'remote-secret');
+  assert.equal(parsed.flags.daemonTransport, 'http');
+  assert.equal(parsed.flags.daemonServerMode, 'dual');
+  assert.equal(parsed.flags.tenant, 'team_alpha');
+  assert.equal(parsed.flags.sessionIsolation, 'tenant');
+  assert.equal(parsed.flags.runId, 'run_42');
+  assert.equal(parsed.flags.leaseId, 'abcd1234ef567890');
+});
+
+test('batch requires exactly one step source', () => {
+  assert.throws(
+    () => parseArgs(['batch'], { strictFlags: true }),
+    /requires exactly one step source/,
+  );
+  assert.throws(
+    () => parseArgs(['batch', '--steps', '[]', '--steps-file', './steps.json'], { strictFlags: true }),
+    /requires exactly one step source/,
+  );
+  const inline = parseArgs(['batch', '--steps', '[]'], { strictFlags: true });
+  assert.equal(inline.command, 'batch');
+  assert.equal(inline.flags.steps, '[]');
+  assert.throws(
+    () => parseArgs(['batch', '--steps', '[]', '--on-error', 'continue'], { strictFlags: true }),
+    /Invalid on-error: continue/,
+  );
+});
+
+test('toDaemonFlags strips CLI-only flags', () => {
+  const parsed = parseArgs(['open', 'settings', '--json']);
+  const daemonFlags = toDaemonFlags(parsed.flags);
+  assert.equal(Object.hasOwn(daemonFlags, 'json'), false);
+  assert.equal(Object.hasOwn(daemonFlags, 'help'), false);
+  assert.equal(Object.hasOwn(daemonFlags, 'version'), false);
+});
+
+test('parseArgs accepts --save-script with optional path value', () => {
+  const withoutPath = parseArgs(['open', 'settings', '--save-script']);
+  assert.equal(withoutPath.command, 'open');
+  assert.deepEqual(withoutPath.positionals, ['settings']);
+  assert.equal(withoutPath.flags.saveScript, true);
+
+  const withPath = parseArgs(['open', 'settings', '--save-script', './workflows/my-flow.ad']);
+  assert.equal(withPath.command, 'open');
+  assert.deepEqual(withPath.positionals, ['settings']);
+  assert.equal(withPath.flags.saveScript, './workflows/my-flow.ad');
+
+  const nonPathPositional = parseArgs(['open', '--save-script', 'settings']);
+  assert.equal(nonPathPositional.command, 'open');
+  assert.deepEqual(nonPathPositional.positionals, ['settings']);
+  assert.equal(nonPathPositional.flags.saveScript, true);
+
+  const inlineValue = parseArgs(['open', 'settings', '--save-script=my-flow.ad']);
+  assert.equal(inlineValue.command, 'open');
+  assert.deepEqual(inlineValue.positionals, ['settings']);
+  assert.equal(inlineValue.flags.saveScript, 'my-flow.ad');
+
+  const ambiguousBareValue = parseArgs(['open', '--save-script', 'my-flow.ad']);
+  assert.equal(ambiguousBareValue.command, 'open');
+  assert.deepEqual(ambiguousBareValue.positionals, ['my-flow.ad']);
+  assert.equal(ambiguousBareValue.flags.saveScript, true);
+});
+
+test('parseArgs recognizes press series flags', () => {
+  const parsed = parseArgs([
+    'press',
+    '300',
+    '500',
+    '--count',
+    '12',
+    '--interval-ms=45',
+    '--hold-ms',
+    '120',
+    '--jitter-px',
+    '3',
+  ]);
+  assert.equal(parsed.command, 'press');
+  assert.deepEqual(parsed.positionals, ['300', '500']);
+  assert.equal(parsed.flags.count, 12);
+  assert.equal(parsed.flags.intervalMs, 45);
+  assert.equal(parsed.flags.holdMs, 120);
+  assert.equal(parsed.flags.jitterPx, 3);
+});
+
+test('parseArgs recognizes press selector + snapshot flags', () => {
+  const parsed = parseArgs(['press', '@e2', '--depth', '3', '--scope', 'Sign In', '--raw'], { strictFlags: true });
+  assert.equal(parsed.command, 'press');
+  assert.deepEqual(parsed.positionals, ['@e2']);
+  assert.equal(parsed.flags.snapshotDepth, 3);
+  assert.equal(parsed.flags.snapshotScope, 'Sign In');
+  assert.equal(parsed.flags.snapshotRaw, true);
+});
+
+test('parseArgs recognizes click series flags', () => {
+  const parsed = parseArgs(['click', '@e5', '--count', '4', '--interval-ms', '10'], { strictFlags: true });
+  assert.equal(parsed.command, 'click');
+  assert.deepEqual(parsed.positionals, ['@e5']);
+  assert.equal(parsed.flags.count, 4);
+  assert.equal(parsed.flags.intervalMs, 10);
+});
+
+test('parseArgs recognizes double-tap flag for repeated press', () => {
+  const parsed = parseArgs(['press', '201', '545', '--count', '5', '--double-tap'], { strictFlags: true });
+  assert.equal(parsed.command, 'press');
+  assert.deepEqual(parsed.positionals, ['201', '545']);
+  assert.equal(parsed.flags.count, 5);
+  assert.equal(parsed.flags.doubleTap, true);
+});
+
+test('parseArgs recognizes swipe positional + pattern flags', () => {
+  const parsed = parseArgs([
+    'swipe',
+    '540',
+    '1500',
+    '540',
+    '500',
+    '120',
+    '--count',
+    '8',
+    '--pause-ms',
+    '30',
+    '--pattern',
+    'ping-pong',
+  ]);
+  assert.equal(parsed.command, 'swipe');
+  assert.deepEqual(parsed.positionals, ['540', '1500', '540', '500', '120']);
+  assert.equal(parsed.flags.count, 8);
+  assert.equal(parsed.flags.pauseMs, 30);
+  assert.equal(parsed.flags.pattern, 'ping-pong');
+});
+
+test('parseArgs recognizes record --fps flag', () => {
+  const parsed = parseArgs(['record', 'start', './capture.mp4', '--fps', '30'], { strictFlags: true });
+  assert.equal(parsed.command, 'record');
+  assert.deepEqual(parsed.positionals, ['start', './capture.mp4']);
+  assert.equal(parsed.flags.fps, 30);
+});
+
+test('parseArgs rejects invalid record --fps range', () => {
+  assert.throws(
+    () => parseArgs(['record', 'start', './capture.mp4', '--fps', '0'], { strictFlags: true }),
+    /Invalid fps: 0/,
+  );
+});
+
+test('parseArgs recognizes longpress command', () => {
+  const parsed = parseArgs(['longpress', '300', '500', '800'], { strictFlags: true });
+  assert.equal(parsed.command, 'longpress');
+  assert.deepEqual(parsed.positionals, ['300', '500', '800']);
+});
+
+test('parseArgs supports legacy long-press alias', () => {
+  const parsed = parseArgs(['long-press', '300', '500', '800'], { strictFlags: true });
+  assert.equal(parsed.command, 'longpress');
+  assert.deepEqual(parsed.positionals, ['300', '500', '800']);
+});
+
+test('parseArgs supports metrics alias for perf', () => {
+  const parsed = parseArgs(['metrics'], { strictFlags: true });
+  assert.equal(parsed.command, 'perf');
+  assert.deepEqual(parsed.positionals, []);
+});
+
+test('parseArgs supports trigger-app-event payload argument', () => {
+  const parsed = parseArgs(['trigger-app-event', 'screenshot_taken', '{"source":"qa"}'], { strictFlags: true });
+  assert.equal(parsed.command, 'trigger-app-event');
+  assert.deepEqual(parsed.positionals, ['screenshot_taken', '{"source":"qa"}']);
+});
+
+test('usageForCommand resolves longpress help', () => {
+  const help = usageForCommand('longpress');
+  assert.equal(help === null, false);
+  assert.match(help ?? '', /agent-device longpress <x> <y> \[durationMs\]/);
+});
+
+test('usageForCommand supports legacy long-press alias', () => {
+  const help = usageForCommand('long-press');
+  assert.equal(help === null, false);
+  assert.match(help ?? '', /agent-device longpress <x> <y> \[durationMs\]/);
+  assert.doesNotMatch(help ?? '', /agent-device long-press/);
+});
+
+test('usageForCommand supports metrics alias', () => {
+  const help = usageForCommand('metrics');
+  assert.equal(help === null, false);
+  assert.match(help ?? '', /agent-device perf/);
+});
+
+test('parseArgs rejects invalid swipe pattern', () => {
+  assert.throws(
+    () => parseArgs(['swipe', '0', '0', '10', '10', '--pattern', 'diagonal']),
+    /Invalid pattern/,
+  );
+});
+
+test('usage includes --relaunch flag', () => {
+  assert.match(usage(), /--relaunch/);
+  assert.match(usage(), /--restart/);
+  assert.match(usage(), /--target mobile\|tv/);
+  assert.match(usage(), /--ios-simulator-device-set <path>/);
+  assert.match(usage(), /--android-device-allowlist <serials>/);
+  assert.match(usage(), /--fps <n>/);
+  assert.match(usage(), /network dump/);
+  assert.match(usage(), /--save-script \[path\]/);
+  assert.match(usage(), /clipboard read \| clipboard write <text>/);
+  assert.match(usage(), /keyboard \[status\|get\|dismiss\]/);
+  assert.match(usage(), /trigger-app-event <event> \[payloadJson\]/);
+  assert.match(usage(), /pinch <scale> \[x\] \[y\]/);
+  assert.match(usage(), /--state-dir <path>/);
+  assert.match(usage(), /--daemon-transport auto\|socket\|http/);
+  assert.match(usage(), /--daemon-server-mode socket\|http\|dual/);
+  assert.match(usage(), /--tenant <id>/);
+  assert.match(usage(), /--session-isolation none\|tenant/);
+  assert.match(usage(), /--run-id <id>/);
+  assert.match(usage(), /--lease-id <id>/);
+  assert.doesNotMatch(usage(), /--metadata/);
+});
+
+test('apps defaults to --all filter and allows overrides', () => {
+  const defaultFilter = parseArgs(['apps'], { strictFlags: true });
+  assert.equal(defaultFilter.command, 'apps');
+  assert.equal(defaultFilter.flags.appsFilter, 'all');
+
+  const userInstalled = parseArgs(['apps', '--user-installed'], { strictFlags: true });
+  assert.equal(userInstalled.command, 'apps');
+  assert.equal(userInstalled.flags.appsFilter, 'user-installed');
+});
+
+test('every capability command has a parser schema entry', () => {
+  const schemaCommands = new Set(getCliCommandNames());
+  for (const command of listCapabilityCommands()) {
+    assert.equal(schemaCommands.has(command), true, `Missing schema for command: ${command}`);
+  }
+});
+
+test('schema capability mappings match capability source-of-truth', () => {
+  assert.deepEqual(getSchemaCapabilityKeys(), listCapabilityCommands());
+});
+
+test('compat mode warns and strips unsupported command flags', () => {
+  const parsed = parseArgs(['press', '10', '20', '--pause-ms', '2'], { strictFlags: false });
+  assert.equal(parsed.command, 'press');
+  assert.equal(parsed.flags.pauseMs, undefined);
+  assert.equal(parsed.warnings.length, 1);
+  assert.match(parsed.warnings[0], /not supported for command press/);
+});
+
+test('strict mode rejects unsupported pilot-command flags', () => {
+  assert.throws(
+    () => parseArgs(['press', '10', '20', '--pause-ms', '2'], { strictFlags: true }),
+    (error) =>
+      error instanceof AppError &&
+      error.code === 'INVALID_ARGS' &&
+      error.message.includes('not supported for command press'),
+  );
+});
+
+test('snapshot command accepts command-specific flags', () => {
+  const parsed = parseArgs(['snapshot', '-i', '-c', '--depth', '3', '-s', 'Login'], { strictFlags: true });
+  assert.equal(parsed.command, 'snapshot');
+  assert.equal(parsed.flags.snapshotInteractiveOnly, true);
+  assert.equal(parsed.flags.snapshotCompact, true);
+  assert.equal(parsed.flags.snapshotDepth, 3);
+  assert.equal(parsed.flags.snapshotScope, 'Login');
+});
+
+test('diff snapshot command accepts snapshot flags', () => {
+  const parsed = parseArgs(['diff', 'snapshot', '-i', '--depth', '4', '--scope', 'Counter', '--raw'], { strictFlags: true });
+  assert.equal(parsed.command, 'diff');
+  assert.deepEqual(parsed.positionals, ['snapshot']);
+  assert.equal(parsed.flags.snapshotInteractiveOnly, true);
+  assert.equal(parsed.flags.snapshotDepth, 4);
+  assert.equal(parsed.flags.snapshotScope, 'Counter');
+  assert.equal(parsed.flags.snapshotRaw, true);
+});
+
+test('unknown short flags are rejected', () => {
+  assert.throws(
+    () => parseArgs(['press', '10', '20', '-x'], { strictFlags: true }),
+    (error) => error instanceof AppError && error.code === 'INVALID_ARGS' && error.message === 'Unknown flag: -x',
+  );
+});
+
+test('negative numeric positionals are accepted without -- separator', () => {
+  const typed = parseArgs(['type', '-123'], { strictFlags: true });
+  assert.equal(typed.command, 'type');
+  assert.deepEqual(typed.positionals, ['-123']);
+
+  const typedMulti = parseArgs(['type', '-123', '-456'], { strictFlags: true });
+  assert.equal(typedMulti.command, 'type');
+  assert.deepEqual(typedMulti.positionals, ['-123', '-456']);
+
+  const pressed = parseArgs(['press', '-10', '20'], { strictFlags: true });
+  assert.equal(pressed.command, 'press');
+  assert.deepEqual(pressed.positionals, ['-10', '20']);
+});
+
+test('command-specific flags without command fail in strict mode', () => {
+  assert.throws(
+    () => parseArgs(['--depth', '3'], { strictFlags: true }),
+    (error) =>
+      error instanceof AppError &&
+      error.code === 'INVALID_ARGS' &&
+      error.message.includes('requires a command that supports it'),
+  );
+});
+
+test('command-specific flags without command warn and strip in compat mode', () => {
+  const parsed = parseArgs(['--depth', '3'], { strictFlags: false });
+  assert.equal(parsed.command, null);
+  assert.equal(parsed.flags.snapshotDepth, undefined);
+  assert.equal(parsed.warnings.length, 1);
+  assert.match(parsed.warnings[0], /requires a command that supports/);
+});
+
+test('all commands participate in strict command-flag validation', () => {
+  assert.throws(
+    () => parseArgs(['open', 'Settings', '--depth', '1'], { strictFlags: true }),
+    (error) =>
+      error instanceof AppError &&
+      error.code === 'INVALID_ARGS' &&
+      error.message.includes('not supported for command open'),
+  );
+});
+
+test('invalid range errors are deterministic', () => {
+  assert.throws(
+    () => parseArgs(['snapshot', '--backend', 'xctest'], { strictFlags: true }),
+    (error) =>
+      error instanceof AppError && error.code === 'INVALID_ARGS' && error.message === 'Unknown flag: --backend',
+  );
+  assert.throws(
+    () => parseArgs(['snapshot', '--depth', '-1'], { strictFlags: true }),
+    (error) => error instanceof AppError && error.code === 'INVALID_ARGS' && error.message === 'Invalid depth: -1',
+  );
+});
+
+test('usage includes swipe and press series options', () => {
+  const help = usage();
+  assert.match(help, /diff snapshot/);
+  assert.match(help, /swipe <x1> <y1> <x2> <y2>/);
+  assert.match(help, /--pattern one-way\|ping-pong/);
+  assert.match(help, /--interval-ms/);
+  assert.match(help, /settings <wifi\|airplane\|location> <on\|off>/);
+  assert.match(help, /settings appearance <light\|dark\|toggle>/);
+  assert.match(help, /settings permission <grant\|deny\|reset>/);
+});
+
+test('command usage shows command and global flags separately', () => {
+  const help = usageForCommand('swipe');
+  if (help === null) throw new Error('Expected command help text');
+  assert.match(help, /Swipe coordinates with optional repeat pattern/);
+  assert.match(help, /Command flags:/);
+  assert.match(help, /--pattern one-way\|ping-pong/);
+  assert.match(help, /Global flags:/);
+  assert.match(help, /--platform ios\|android\|apple/);
+});
+
+test('command usage shows no command flags when unsupported', () => {
+  const help = usageForCommand('appstate');
+  if (help === null) throw new Error('Expected command help text');
+  assert.match(help, /Show foreground app\/activity/);
+  assert.doesNotMatch(help, /Command flags:/);
+  assert.match(help, /Global flags:/);
+});
+
+test('clipboard command usage is documented', () => {
+  const help = usageForCommand('clipboard');
+  if (help === null) throw new Error('Expected command help text');
+  assert.match(help, /clipboard read \| clipboard write <text>/);
+  assert.match(help, /Read or write device clipboard text/);
+});
+
+test('keyboard command usage is documented', () => {
+  const help = usageForCommand('keyboard');
+  if (help === null) throw new Error('Expected command help text');
+  assert.match(help, /keyboard \[status\|get\|dismiss\]/);
+  assert.match(help, /Inspect Android keyboard visibility\/type or dismiss it/);
+});
+
+test('settings usage documents canonical faceid states', () => {
+  const help = usageForCommand('settings');
+  if (help === null) throw new Error('Expected command help text');
+  assert.match(help, /light\|dark\|toggle/);
+  assert.match(help, /match\|nonmatch\|enroll\|unenroll/);
+  assert.match(help, /camera\|microphone\|photos\|contacts\|contacts-limited\|notifications\|calendar\|location\|location-always\|media-library\|motion\|reminders\|siri/);
+  assert.doesNotMatch(help, /validate\|unvalidate/);
+});
+
+test('removed trigger aliases are no longer documented as commands', () => {
+  const help = usageForCommand('trigger-screenshot-notification');
+  assert.equal(help, null);
+});

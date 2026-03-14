@@ -1,0 +1,944 @@
+import { SETTINGS_USAGE_OVERRIDE } from '../core/settings-contract.ts';
+
+export type CliFlags = {
+  json: boolean;
+  stateDir?: string;
+  daemonBaseUrl?: string;
+  daemonAuthToken?: string;
+  daemonTransport?: 'auto' | 'socket' | 'http';
+  daemonServerMode?: 'socket' | 'http' | 'dual';
+  tenant?: string;
+  sessionIsolation?: 'none' | 'tenant';
+  runId?: string;
+  leaseId?: string;
+  platform?: 'ios' | 'android' | 'apple';
+  target?: 'mobile' | 'tv';
+  device?: string;
+  udid?: string;
+  serial?: string;
+  iosSimulatorDeviceSet?: string;
+  androidDeviceAllowlist?: string;
+  out?: string;
+  session?: string;
+  runtime?: string;
+  metroHost?: string;
+  metroPort?: number;
+  bundleUrl?: string;
+  launchUrl?: string;
+  boot?: boolean;
+  reuseExisting?: boolean;
+  verbose?: boolean;
+  snapshotInteractiveOnly?: boolean;
+  snapshotCompact?: boolean;
+  snapshotDepth?: number;
+  snapshotScope?: string;
+  snapshotRaw?: boolean;
+  appsFilter?: 'user-installed' | 'all';
+  count?: number;
+  fps?: number;
+  intervalMs?: number;
+  holdMs?: number;
+  jitterPx?: number;
+  doubleTap?: boolean;
+  pauseMs?: number;
+  pattern?: 'one-way' | 'ping-pong';
+  activity?: string;
+  saveScript?: boolean | string;
+  shutdown?: boolean;
+  relaunch?: boolean;
+  headless?: boolean;
+  restart?: boolean;
+  noRecord?: boolean;
+  replayUpdate?: boolean;
+  steps?: string;
+  stepsFile?: string;
+  batchOnError?: 'stop';
+  batchMaxSteps?: number;
+  batchSteps?: Array<{
+    command: string;
+    positionals?: string[];
+    flags?: Record<string, unknown>;
+  }>;
+  help: boolean;
+  version: boolean;
+};
+
+export type FlagKey = keyof CliFlags;
+type FlagType = 'boolean' | 'int' | 'enum' | 'string' | 'booleanOrString';
+
+export type FlagDefinition = {
+  key: FlagKey;
+  names: readonly string[];
+  type: FlagType;
+  enumValues?: readonly string[];
+  min?: number;
+  max?: number;
+  setValue?: CliFlags[FlagKey];
+  usageLabel?: string;
+  usageDescription?: string;
+};
+
+type CommandSchema = {
+  description: string;
+  positionalArgs: readonly string[];
+  allowsExtraPositionals?: boolean;
+  allowedFlags: readonly FlagKey[];
+  defaults?: Partial<CliFlags>;
+  skipCapabilityCheck?: boolean;
+  usageOverride?: string;
+};
+
+const SNAPSHOT_FLAGS = [
+  'snapshotInteractiveOnly',
+  'snapshotCompact',
+  'snapshotDepth',
+  'snapshotScope',
+  'snapshotRaw',
+] as const satisfies readonly FlagKey[];
+
+const SELECTOR_SNAPSHOT_FLAGS = [
+  'snapshotDepth',
+  'snapshotScope',
+  'snapshotRaw',
+] as const satisfies readonly FlagKey[];
+
+const FIND_SNAPSHOT_FLAGS = ['snapshotDepth', 'snapshotRaw'] as const satisfies readonly FlagKey[];
+
+const FLAG_DEFINITIONS: readonly FlagDefinition[] = [
+  {
+    key: 'stateDir',
+    names: ['--state-dir'],
+    type: 'string',
+    usageLabel: '--state-dir <path>',
+    usageDescription: 'Daemon state directory (defaults to ~/.agent-device)',
+  },
+  {
+    key: 'daemonBaseUrl',
+    names: ['--daemon-base-url'],
+    type: 'string',
+    usageLabel: '--daemon-base-url <url>',
+    usageDescription: 'Explicit remote HTTP daemon base URL (skip local daemon discovery/startup)',
+  },
+  {
+    key: 'daemonAuthToken',
+    names: ['--daemon-auth-token'],
+    type: 'string',
+    usageLabel: '--daemon-auth-token <token>',
+    usageDescription: 'Remote HTTP daemon auth token (sent as request token and bearer header)',
+  },
+  {
+    key: 'daemonTransport',
+    names: ['--daemon-transport'],
+    type: 'enum',
+    enumValues: ['auto', 'socket', 'http'],
+    usageLabel: '--daemon-transport auto|socket|http',
+    usageDescription: 'Daemon client transport preference',
+  },
+  {
+    key: 'daemonServerMode',
+    names: ['--daemon-server-mode'],
+    type: 'enum',
+    enumValues: ['socket', 'http', 'dual'],
+    usageLabel: '--daemon-server-mode socket|http|dual',
+    usageDescription: 'Daemon server mode used when spawning daemon',
+  },
+  {
+    key: 'tenant',
+    names: ['--tenant'],
+    type: 'string',
+    usageLabel: '--tenant <id>',
+    usageDescription: 'Tenant scope identifier for isolated daemon sessions',
+  },
+  {
+    key: 'sessionIsolation',
+    names: ['--session-isolation'],
+    type: 'enum',
+    enumValues: ['none', 'tenant'],
+    usageLabel: '--session-isolation none|tenant',
+    usageDescription: 'Session isolation strategy (tenant prefixes session namespace)',
+  },
+  {
+    key: 'runId',
+    names: ['--run-id'],
+    type: 'string',
+    usageLabel: '--run-id <id>',
+    usageDescription: 'Run identifier used for tenant lease admission checks',
+  },
+  {
+    key: 'leaseId',
+    names: ['--lease-id'],
+    type: 'string',
+    usageLabel: '--lease-id <id>',
+    usageDescription: 'Lease identifier bound to tenant/run admission scope',
+  },
+  {
+    key: 'platform',
+    names: ['--platform'],
+    type: 'enum',
+    enumValues: ['ios', 'android', 'apple'],
+    usageLabel: '--platform ios|android|apple',
+    usageDescription: 'Platform to target (`apple` aliases the iOS/tvOS backend)',
+  },
+  {
+    key: 'target',
+    names: ['--target'],
+    type: 'enum',
+    enumValues: ['mobile', 'tv'],
+    usageLabel: '--target mobile|tv',
+    usageDescription: 'Device target class to match',
+  },
+  {
+    key: 'device',
+    names: ['--device'],
+    type: 'string',
+    usageLabel: '--device <name>',
+    usageDescription: 'Device name to target',
+  },
+  {
+    key: 'udid',
+    names: ['--udid'],
+    type: 'string',
+    usageLabel: '--udid <udid>',
+    usageDescription: 'iOS device UDID',
+  },
+  {
+    key: 'serial',
+    names: ['--serial'],
+    type: 'string',
+    usageLabel: '--serial <serial>',
+    usageDescription: 'Android device serial',
+  },
+  {
+    key: 'headless',
+    names: ['--headless'],
+    type: 'boolean',
+    usageLabel: '--headless',
+    usageDescription: 'Boot: launch Android emulator without a GUI window',
+  },
+  {
+    key: 'runtime',
+    names: ['--runtime'],
+    type: 'string',
+    usageLabel: '--runtime <id>',
+    usageDescription: 'ensure-simulator: CoreSimulator runtime identifier (e.g. com.apple.CoreSimulator.SimRuntime.iOS-18-0)',
+  },
+  {
+    key: 'metroHost',
+    names: ['--metro-host'],
+    type: 'string',
+    usageLabel: '--metro-host <host>',
+    usageDescription: 'runtime set: session-scoped Metro/debug host hint',
+  },
+  {
+    key: 'metroPort',
+    names: ['--metro-port'],
+    type: 'int',
+    min: 1,
+    max: 65535,
+    usageLabel: '--metro-port <port>',
+    usageDescription: 'runtime set: session-scoped Metro/debug port hint',
+  },
+  {
+    key: 'bundleUrl',
+    names: ['--bundle-url'],
+    type: 'string',
+    usageLabel: '--bundle-url <url>',
+    usageDescription: 'runtime set: session-scoped bundle URL hint',
+  },
+  {
+    key: 'launchUrl',
+    names: ['--launch-url'],
+    type: 'string',
+    usageLabel: '--launch-url <url>',
+    usageDescription: 'runtime set: session-scoped deep link / launch URL hint',
+  },
+  {
+    key: 'boot',
+    names: ['--boot'],
+    type: 'boolean',
+    usageLabel: '--boot',
+    usageDescription: 'ensure-simulator: boot the simulator after ensuring it exists',
+  },
+  {
+    key: 'reuseExisting',
+    names: ['--reuse-existing'],
+    type: 'boolean',
+    usageLabel: '--reuse-existing',
+    usageDescription: 'ensure-simulator: reuse an existing simulator (default: true)',
+  },
+  {
+    key: 'iosSimulatorDeviceSet',
+    names: ['--ios-simulator-device-set'],
+    type: 'string',
+    usageLabel: '--ios-simulator-device-set <path>',
+    usageDescription: 'Scope iOS simulator discovery/commands to this simulator device set',
+  },
+  {
+    key: 'androidDeviceAllowlist',
+    names: ['--android-device-allowlist'],
+    type: 'string',
+    usageLabel: '--android-device-allowlist <serials>',
+    usageDescription: 'Comma/space separated Android serial allowlist for discovery/selection',
+  },
+  {
+    key: 'activity',
+    names: ['--activity'],
+    type: 'string',
+    usageLabel: '--activity <component>',
+    usageDescription: 'Android app launch activity (package/Activity); not for URL opens',
+  },
+  {
+    key: 'session',
+    names: ['--session'],
+    type: 'string',
+    usageLabel: '--session <name>',
+    usageDescription: 'Named session',
+  },
+  {
+    key: 'count',
+    names: ['--count'],
+    type: 'int',
+    min: 1,
+    max: 200,
+    usageLabel: '--count <n>',
+    usageDescription: 'Repeat count for press/swipe series',
+  },
+  {
+    key: 'fps',
+    names: ['--fps'],
+    type: 'int',
+    min: 1,
+    max: 120,
+    usageLabel: '--fps <n>',
+    usageDescription: 'Record: target frames per second (iOS physical device runner)',
+  },
+  {
+    key: 'intervalMs',
+    names: ['--interval-ms'],
+    type: 'int',
+    min: 0,
+    max: 10_000,
+    usageLabel: '--interval-ms <ms>',
+    usageDescription: 'Delay between press iterations',
+  },
+  {
+    key: 'holdMs',
+    names: ['--hold-ms'],
+    type: 'int',
+    min: 0,
+    max: 10_000,
+    usageLabel: '--hold-ms <ms>',
+    usageDescription: 'Press hold duration for each iteration',
+  },
+  {
+    key: 'jitterPx',
+    names: ['--jitter-px'],
+    type: 'int',
+    min: 0,
+    max: 100,
+    usageLabel: '--jitter-px <n>',
+    usageDescription: 'Deterministic coordinate jitter radius for press',
+  },
+  {
+    key: 'doubleTap',
+    names: ['--double-tap'],
+    type: 'boolean',
+    usageLabel: '--double-tap',
+    usageDescription: 'Use double-tap gesture per press iteration',
+  },
+  {
+    key: 'pauseMs',
+    names: ['--pause-ms'],
+    type: 'int',
+    min: 0,
+    max: 10_000,
+    usageLabel: '--pause-ms <ms>',
+    usageDescription: 'Delay between swipe iterations',
+  },
+  {
+    key: 'pattern',
+    names: ['--pattern'],
+    type: 'enum',
+    enumValues: ['one-way', 'ping-pong'],
+    usageLabel: '--pattern one-way|ping-pong',
+    usageDescription: 'Swipe repeat pattern',
+  },
+  {
+    key: 'verbose',
+    names: ['--debug', '--verbose', '-v'],
+    type: 'boolean',
+    usageLabel: '--debug, --verbose, -v',
+    usageDescription: 'Enable debug diagnostics and stream daemon/runner logs',
+  },
+  {
+    key: 'json',
+    names: ['--json'],
+    type: 'boolean',
+    usageLabel: '--json',
+    usageDescription: 'JSON output',
+  },
+  {
+    key: 'help',
+    names: ['--help', '-h'],
+    type: 'boolean',
+    usageLabel: '--help, -h',
+    usageDescription: 'Print help and exit',
+  },
+  {
+    key: 'version',
+    names: ['--version', '-V'],
+    type: 'boolean',
+    usageLabel: '--version, -V',
+    usageDescription: 'Print version and exit',
+  },
+  {
+    key: 'saveScript',
+    names: ['--save-script'],
+    type: 'booleanOrString',
+    usageLabel: '--save-script [path]',
+    usageDescription: 'Save session script (.ad) on close; optional custom output path',
+  },
+  {
+    key: 'shutdown',
+    names: ['--shutdown'],
+    type: 'boolean',
+    usageLabel: '--shutdown',
+    usageDescription: 'close: shutdown associated iOS simulator after ending session',
+  },
+  {
+    key: 'relaunch',
+    names: ['--relaunch'],
+    type: 'boolean',
+    usageLabel: '--relaunch',
+    usageDescription: 'open: terminate app process before launching it',
+  },
+  {
+    key: 'restart',
+    names: ['--restart'],
+    type: 'boolean',
+    usageLabel: '--restart',
+    usageDescription: 'logs clear: stop active stream, clear logs, then start streaming again',
+  },
+  {
+    key: 'noRecord',
+    names: ['--no-record'],
+    type: 'boolean',
+    usageLabel: '--no-record',
+    usageDescription: 'Do not record this action',
+  },
+  {
+    key: 'replayUpdate',
+    names: ['--update', '-u'],
+    type: 'boolean',
+    usageLabel: '--update, -u',
+    usageDescription: 'Replay: update selectors and rewrite replay file in place',
+  },
+  {
+    key: 'steps',
+    names: ['--steps'],
+    type: 'string',
+    usageLabel: '--steps <json>',
+    usageDescription: 'Batch: JSON array of steps',
+  },
+  {
+    key: 'stepsFile',
+    names: ['--steps-file'],
+    type: 'string',
+    usageLabel: '--steps-file <path>',
+    usageDescription: 'Batch: read steps JSON from file',
+  },
+  {
+    key: 'batchOnError',
+    names: ['--on-error'],
+    type: 'enum',
+    enumValues: ['stop'],
+    usageLabel: '--on-error stop',
+    usageDescription: 'Batch: stop when a step fails',
+  },
+  {
+    key: 'batchMaxSteps',
+    names: ['--max-steps'],
+    type: 'int',
+    min: 1,
+    max: 1000,
+    usageLabel: '--max-steps <n>',
+    usageDescription: 'Batch: maximum number of allowed steps',
+  },
+  {
+    key: 'appsFilter',
+    names: ['--user-installed'],
+    type: 'enum',
+    setValue: 'user-installed',
+    usageLabel: '--user-installed',
+    usageDescription: 'Apps: list user-installed apps',
+  },
+  {
+    key: 'appsFilter',
+    names: ['--all'],
+    type: 'enum',
+    setValue: 'all',
+    usageLabel: '--all',
+    usageDescription: 'Apps: list all apps (include system/default apps)',
+  },
+  {
+    key: 'snapshotInteractiveOnly',
+    names: ['-i'],
+    type: 'boolean',
+    usageLabel: '-i',
+    usageDescription: 'Snapshot: interactive elements only',
+  },
+  {
+    key: 'snapshotCompact',
+    names: ['-c'],
+    type: 'boolean',
+    usageLabel: '-c',
+    usageDescription: 'Snapshot: compact output (drop empty structure)',
+  },
+  {
+    key: 'snapshotDepth',
+    names: ['--depth', '-d'],
+    type: 'int',
+    min: 0,
+    usageLabel: '--depth, -d <depth>',
+    usageDescription: 'Snapshot: limit snapshot depth',
+  },
+  {
+    key: 'snapshotScope',
+    names: ['--scope', '-s'],
+    type: 'string',
+    usageLabel: '--scope, -s <scope>',
+    usageDescription: 'Snapshot: scope snapshot to label/identifier',
+  },
+  {
+    key: 'snapshotRaw',
+    names: ['--raw'],
+    type: 'boolean',
+    usageLabel: '--raw',
+    usageDescription: 'Snapshot: raw node output',
+  },
+  {
+    key: 'out',
+    names: ['--out'],
+    type: 'string',
+    usageLabel: '--out <path>',
+    usageDescription: 'Output path',
+  },
+];
+
+export const GLOBAL_FLAG_KEYS = new Set<FlagKey>([
+  'json',
+  'stateDir',
+  'daemonBaseUrl',
+  'daemonAuthToken',
+  'daemonTransport',
+  'daemonServerMode',
+  'tenant',
+  'sessionIsolation',
+  'runId',
+  'leaseId',
+  'help',
+  'version',
+  'verbose',
+  'platform',
+  'target',
+  'device',
+  'udid',
+  'serial',
+  'iosSimulatorDeviceSet',
+  'androidDeviceAllowlist',
+  'session',
+  'noRecord',
+]);
+
+const COMMAND_SCHEMAS: Record<string, CommandSchema> = {
+  boot: {
+    description: 'Ensure target device/simulator is booted and ready',
+    positionalArgs: [],
+    allowedFlags: ['headless'],
+  },
+  open: {
+    description: 'Boot device/simulator; optionally launch app or deep link URL',
+    positionalArgs: ['appOrUrl?', 'url?'],
+    allowedFlags: ['activity', 'saveScript', 'relaunch'],
+  },
+  close: {
+    description: 'Close app or just end session',
+    positionalArgs: ['app?'],
+    allowedFlags: ['saveScript', 'shutdown'],
+  },
+  reinstall: {
+    description: 'Uninstall + install app from binary path',
+    positionalArgs: ['app', 'path'],
+    allowedFlags: [],
+  },
+  install: {
+    description: 'Install app from binary path without uninstalling first',
+    positionalArgs: ['app', 'path'],
+    allowedFlags: [],
+  },
+  push: {
+    description: 'Simulate push notification payload delivery',
+    positionalArgs: ['bundleOrPackage', 'payloadOrJson'],
+    allowedFlags: [],
+  },
+  snapshot: {
+    description: 'Capture accessibility tree',
+    positionalArgs: [],
+    allowedFlags: [...SNAPSHOT_FLAGS],
+  },
+  diff: {
+    usageOverride: 'diff snapshot',
+    description: 'Diff current accessibility snapshot against previous baseline',
+    positionalArgs: ['kind'],
+    allowedFlags: [...SNAPSHOT_FLAGS],
+  },
+  'ensure-simulator': {
+    description: 'Ensure an iOS simulator exists in a device set (create if missing)',
+    positionalArgs: [],
+    allowedFlags: ['runtime', 'boot', 'reuseExisting'],
+    skipCapabilityCheck: true,
+  },
+  devices: {
+    description: 'List available devices',
+    positionalArgs: [],
+    allowedFlags: [],
+    skipCapabilityCheck: true,
+  },
+  apps: {
+    description: 'List installed apps (includes default/system apps by default)',
+    positionalArgs: [],
+    allowedFlags: ['appsFilter'],
+    defaults: { appsFilter: 'all' },
+  },
+  appstate: {
+    description: 'Show foreground app/activity',
+    positionalArgs: [],
+    allowedFlags: [],
+    skipCapabilityCheck: true,
+  },
+  runtime: {
+    usageOverride: 'runtime set|show|clear',
+    description: 'Manage session-scoped runtime hints',
+    positionalArgs: ['set|show|clear'],
+    allowedFlags: ['metroHost', 'metroPort', 'bundleUrl', 'launchUrl'],
+    skipCapabilityCheck: true,
+  },
+  clipboard: {
+    usageOverride: 'clipboard read | clipboard write <text>',
+    description: 'Read or write device clipboard text',
+    positionalArgs: ['read|write', 'text?'],
+    allowsExtraPositionals: true,
+    allowedFlags: [],
+  },
+  keyboard: {
+    usageOverride: 'keyboard [status|get|dismiss]',
+    description: 'Inspect Android keyboard visibility/type or dismiss it',
+    positionalArgs: ['action?'],
+    allowedFlags: [],
+  },
+  perf: {
+    description: 'Show session performance metrics (startup timing)',
+    positionalArgs: [],
+    allowedFlags: [],
+  },
+  back: {
+    description: 'Navigate back (where supported)',
+    positionalArgs: [],
+    allowedFlags: [],
+  },
+  home: {
+    description: 'Go to home screen (where supported)',
+    positionalArgs: [],
+    allowedFlags: [],
+  },
+  'app-switcher': {
+    description: 'Open app switcher (where supported)',
+    positionalArgs: [],
+    allowedFlags: [],
+  },
+  wait: {
+    usageOverride: 'wait <ms>|text <text>|@ref|<selector> [timeoutMs]',
+    description: 'Wait for duration, text, ref, or selector to appear',
+    positionalArgs: ['durationOrSelector', 'timeoutMs?'],
+    allowsExtraPositionals: true,
+    allowedFlags: [...SELECTOR_SNAPSHOT_FLAGS],
+  },
+  alert: {
+    usageOverride: 'alert [get|accept|dismiss|wait] [timeout]',
+    description: 'Inspect or handle alert (iOS simulator)',
+    positionalArgs: ['action?', 'timeout?'],
+    allowedFlags: [],
+  },
+  click: {
+    usageOverride: 'click <x y|@ref|selector>',
+    description: 'Tap/click by coordinates, snapshot ref, or selector',
+    positionalArgs: ['target'],
+    allowsExtraPositionals: true,
+    allowedFlags: ['count', 'intervalMs', 'holdMs', 'jitterPx', 'doubleTap', ...SELECTOR_SNAPSHOT_FLAGS],
+  },
+  get: {
+    usageOverride: 'get text|attrs <@ref|selector>',
+    description: 'Return element text/attributes by ref or selector',
+    positionalArgs: ['subcommand', 'target'],
+    allowedFlags: [...SELECTOR_SNAPSHOT_FLAGS],
+  },
+  replay: {
+    description: 'Replay a recorded session',
+    positionalArgs: ['path'],
+    allowedFlags: ['replayUpdate'],
+    skipCapabilityCheck: true,
+  },
+  batch: {
+    usageOverride: 'batch [--steps <json> | --steps-file <path>]',
+    description: 'Execute multiple commands in one daemon request',
+    positionalArgs: [],
+    allowedFlags: ['steps', 'stepsFile', 'batchOnError', 'batchMaxSteps', 'out'],
+    skipCapabilityCheck: true,
+  },
+  press: {
+    usageOverride: 'press <x y|@ref|selector>',
+    description: 'Tap/press by coordinates, snapshot ref, or selector (supports repeated series)',
+    positionalArgs: ['targetOrX', 'y?'],
+    allowsExtraPositionals: true,
+    allowedFlags: ['count', 'intervalMs', 'holdMs', 'jitterPx', 'doubleTap', ...SELECTOR_SNAPSHOT_FLAGS],
+  },
+  longpress: {
+    description: 'Long press by coordinates (iOS and Android)',
+    positionalArgs: ['x', 'y', 'durationMs?'],
+    allowedFlags: [],
+  },
+  swipe: {
+    description: 'Swipe coordinates with optional repeat pattern',
+    positionalArgs: ['x1', 'y1', 'x2', 'y2', 'durationMs?'],
+    allowedFlags: ['count', 'pauseMs', 'pattern'],
+  },
+  focus: {
+    description: 'Focus input at coordinates',
+    positionalArgs: ['x', 'y'],
+    allowedFlags: [],
+  },
+  type: {
+    description: 'Type text in focused field',
+    positionalArgs: ['text'],
+    allowsExtraPositionals: true,
+    allowedFlags: [],
+  },
+  fill: {
+    usageOverride: 'fill <x> <y> <text> | fill <@ref|selector> <text>',
+    description: 'Tap then type',
+    positionalArgs: ['targetOrX', 'yOrText', 'text?'],
+    allowsExtraPositionals: true,
+    allowedFlags: [...SELECTOR_SNAPSHOT_FLAGS],
+  },
+  scroll: {
+    description: 'Scroll in direction (0-1 amount)',
+    positionalArgs: ['direction', 'amount?'],
+    allowedFlags: [],
+  },
+  scrollintoview: {
+    usageOverride: 'scrollintoview <text|@ref>',
+    description: 'Scroll until text appears or a snapshot ref is brought into view',
+    positionalArgs: ['target'],
+    allowsExtraPositionals: true,
+    allowedFlags: [],
+  },
+  pinch: {
+    description: 'Pinch/zoom gesture (iOS simulator)',
+    positionalArgs: ['scale', 'x?', 'y?'],
+    allowedFlags: [],
+  },
+  screenshot: {
+    description: 'Capture screenshot',
+    positionalArgs: ['path?'],
+    allowedFlags: ['out'],
+  },
+  'trigger-app-event': {
+    usageOverride: 'trigger-app-event <event> [payloadJson]',
+    description: 'Trigger app-defined event hook via deep link template',
+    positionalArgs: ['event', 'payloadJson?'],
+    allowedFlags: [],
+  },
+  record: {
+    usageOverride: 'record start [path] [--fps <n>] | record stop',
+    description: 'Start/stop screen recording',
+    positionalArgs: ['start|stop', 'path?'],
+    allowedFlags: ['fps'],
+  },
+  trace: {
+    usageOverride: 'trace start [path] | trace stop [path]',
+    description: 'Start/stop trace log capture',
+    positionalArgs: ['start|stop', 'path?'],
+    allowedFlags: [],
+    skipCapabilityCheck: true,
+  },
+  logs: {
+    usageOverride: 'logs path | logs start | logs stop | logs clear [--restart] | logs doctor | logs mark [message...]',
+    description: 'Session app log info, start/stop streaming, diagnostics, and markers',
+    positionalArgs: ['path|start|stop|clear|doctor|mark', 'message?'],
+    allowsExtraPositionals: true,
+    allowedFlags: ['restart'],
+  },
+  network: {
+    usageOverride: 'network dump [limit] [summary|headers|body|all] | network log [limit] [summary|headers|body|all]',
+    description: 'Dump recent HTTP(s) traffic parsed from the session app log',
+    positionalArgs: ['dump|log', 'limit?', 'include?'],
+    allowedFlags: [],
+  },
+  find: {
+    usageOverride: 'find <locator|text> <action> [value]',
+    description: 'Find by text/label/value/role/id and run action',
+    positionalArgs: ['query', 'action', 'value?'],
+    allowsExtraPositionals: true,
+    allowedFlags: [...FIND_SNAPSHOT_FLAGS],
+  },
+  is: {
+    description: 'Assert UI state (visible|hidden|exists|editable|selected|text)',
+    positionalArgs: ['predicate', 'selector', 'value?'],
+    allowsExtraPositionals: true,
+    allowedFlags: [...SELECTOR_SNAPSHOT_FLAGS],
+  },
+  settings: {
+    usageOverride: SETTINGS_USAGE_OVERRIDE,
+    description: 'Toggle OS settings, appearance, and app permissions (session app scope for permission actions)',
+    positionalArgs: ['setting', 'state', 'target?', 'mode?'],
+    allowedFlags: [],
+  },
+  session: {
+    usageOverride: 'session list',
+    description: 'List active sessions',
+    positionalArgs: ['list?'],
+    allowedFlags: [],
+    skipCapabilityCheck: true,
+  },
+};
+
+const flagDefinitionByName = new Map<string, FlagDefinition>();
+const flagDefinitionsByKey = new Map<FlagKey, FlagDefinition[]>();
+for (const definition of FLAG_DEFINITIONS) {
+  for (const name of definition.names) {
+    flagDefinitionByName.set(name, definition);
+  }
+  const list = flagDefinitionsByKey.get(definition.key);
+  if (list) list.push(definition);
+  else flagDefinitionsByKey.set(definition.key, [definition]);
+}
+
+export function getFlagDefinition(token: string): FlagDefinition | undefined {
+  return flagDefinitionByName.get(token);
+}
+
+export function getCommandSchema(command: string | null): CommandSchema | undefined {
+  if (!command) return undefined;
+  return COMMAND_SCHEMAS[command];
+}
+
+export function getCliCommandNames(): string[] {
+  return Object.keys(COMMAND_SCHEMAS);
+}
+
+export function getSchemaCapabilityKeys(): string[] {
+  return Object.entries(COMMAND_SCHEMAS)
+    .filter(([, schema]) => !schema.skipCapabilityCheck)
+    .map(([name]) => name)
+    .sort();
+}
+
+export function isStrictFlagModeEnabled(value: string | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on';
+}
+
+function formatPositionalArg(arg: string): string {
+  const optional = arg.endsWith('?');
+  const name = optional ? arg.slice(0, -1) : arg;
+  return optional ? `[${name}]` : `<${name}>`;
+}
+
+function buildCommandUsage(commandName: string, schema: CommandSchema): string {
+  if (schema.usageOverride) return schema.usageOverride;
+  const positionals = schema.positionalArgs.map(formatPositionalArg);
+  const flagLabels = schema.allowedFlags.flatMap((key) =>
+    (flagDefinitionsByKey.get(key) ?? []).map((definition) => definition.usageLabel ?? definition.names[0]),
+  );
+  const optionalFlags = flagLabels.map((label) => `[${label}]`);
+  return [commandName, ...positionals, ...optionalFlags].join(' ');
+}
+
+function renderUsageText(): string {
+  const header = `agent-device <command> [args] [--json]
+
+CLI to control iOS and Android devices for AI agents.
+`;
+
+  const commands = getCliCommandNames().map((name) => {
+    const schema = COMMAND_SCHEMAS[name];
+    if (!schema) throw new Error(`Missing command schema for ${name}`);
+    return { name, schema, usage: buildCommandUsage(name, schema) };
+  });
+  const maxUsage = Math.max(...commands.map((command) => command.usage.length)) + 2;
+  const commandLines: string[] = ['Commands:'];
+  for (const command of commands) {
+    commandLines.push(`  ${command.usage.padEnd(maxUsage)}${command.schema.description}`);
+  }
+
+  const helpFlags = FLAG_DEFINITIONS
+    .filter((definition) => definition.usageLabel && definition.usageDescription);
+  const flagsSection = renderFlagSection('Flags:', helpFlags);
+
+  return `${header}
+${commandLines.join('\n')}
+
+${flagsSection}
+`;
+}
+
+const USAGE_TEXT = renderUsageText();
+
+export function buildUsageText(): string {
+  return USAGE_TEXT;
+}
+
+function listHelpFlags(keys: ReadonlySet<FlagKey>): FlagDefinition[] {
+  return FLAG_DEFINITIONS.filter(
+    (definition) =>
+      keys.has(definition.key) &&
+      definition.usageLabel !== undefined &&
+      definition.usageDescription !== undefined,
+  );
+}
+
+function renderFlagSection(title: string, definitions: FlagDefinition[]): string {
+  if (definitions.length === 0) {
+    return `${title}\n  (none)`;
+  }
+  const maxFlagLabel = Math.max(...definitions.map((flag) => (flag.usageLabel ?? '').length)) + 2;
+  const lines = [title];
+  for (const flag of definitions) {
+    lines.push(`  ${(flag.usageLabel ?? '').padEnd(maxFlagLabel)}${flag.usageDescription ?? ''}`);
+  }
+  return lines.join('\n');
+}
+
+export function buildCommandUsageText(commandName: string): string | null {
+  const schema = getCommandSchema(commandName);
+  if (!schema) return null;
+  const usage = buildCommandUsage(commandName, schema);
+  const commandFlags = listHelpFlags(new Set<FlagKey>(schema.allowedFlags));
+  const globalFlags = listHelpFlags(GLOBAL_FLAG_KEYS);
+  const sections: string[] = [];
+  if (commandFlags.length > 0) {
+    sections.push(renderFlagSection('Command flags:', commandFlags));
+  }
+  sections.push(renderFlagSection('Global flags:', globalFlags));
+
+  return `agent-device ${usage}
+
+${schema.description}
+
+Usage:
+  agent-device ${usage}
+
+${sections.join('\n\n')}
+`;
+}
